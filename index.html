@@ -576,7 +576,7 @@ html.gsplOn.gsplFull,html.gsplOn.gsplFull body,html.gsplOn.gsplFull body.locked{
 
 <script>
 /* ============ APP RESULTADO — consolida Semanal + Despesas + Gestão ============ */
-var APP_VER=85; var APP_DATE='19/12/2026';
+var APP_VER=86; var APP_DATE='19/12/2026';
 var KEY='guimas_consolidado_v1';
 var TAB='saldo', askCb=null, BM_ID=null;
 /* estado PRÓPRIO (único que este app escreve) */
@@ -589,15 +589,52 @@ var SEM=null, DESP=null, GEST=null;
    momentos diferentes. Agora a primeira apresentação espera o lote inicial e updates
    próximos são agrupados em um único render semântico. */
 var EXT={ready:{sem:false,desp:false,gest:false},boot:true,timer:null,last:{sem:'',desp:'',gest:''},deadline:null};
-function _extCanon(x){if(Array.isArray(x)){var a=x.map(_extCanon);a.sort(function(u,v){var A=JSON.stringify(u),B=JSON.stringify(v);return A<B?-1:(A>B?1:0)});return a}if(x&&typeof x==='object'){var o={};Object.keys(x).sort().forEach(function(k){if(k==='rev'||k==='dev'||k==='at'||k==='by'||k==='weekAt'||k==='monthAt'||k==='fm')return;o[k]=_extCanon(x[k])});return o}return x}
-function _extSig(x){return JSON.stringify(_extCanon(x||null))}
+/* 19/12 (Hudson: "trava quando a gente digita") — comparação rápida da base.
+   _ordJ: ordena pelo mesmo critério de antes (o texto JSON de cada item), mas gera esse texto UMA vez por item
+   em vez de a cada comparação — o resultado é idêntico, só que muito mais rápido.
+   _memoSig: a mesma base comparada várias vezes seguidas (salvar, marcar pendente, conferir nuvem) não é
+   recalculada; a assinatura depende só do conteúdo salvo (JSON). Nada aqui grava ou muda dados. */
+/* _eqC: compara duas bases pelo MESMO critério da assinatura (mesmas chaves ignoradas, vazios iguais a ausentes,
+   ordem das listas não importa), sem montar o texto inteiro. Só responde "igual" com certeza; se achar qualquer
+   coisa fora do comum (valor indefinido, número inválido…) devolve null e o app usa a comparação completa de antes. */
+function _eqC(a,b,C){var BAIL={},HOP=Object.prototype.hasOwnProperty;
+ function plain(v){var p=Object.getPrototypeOf(v);return p===Object.prototype||p===null}
+ function chaves(o,root){var ks=Object.keys(o),out=[];for(var i=0;i<ks.length;i++){var k=ks[i];if(HOP.call(C.all,k)||(root&&HOP.call(C.root,k)))continue;var v=o[k];if(v===undefined)throw BAIL;if(C.empty&&vazio(v))continue;out.push(k)}return out}
+ function vazio(v){if(v===null||typeof v!=='object')return false;if(Array.isArray(v))return v.length===0;if(!plain(v))throw BAIL;return chaves(v,false).length===0}
+ function porId(l){var m={},n=0;for(var i=0;i<l.length;i++){var o=l[i];if(o===null||typeof o!=='object'||Array.isArray(o)||!plain(o)||!HOP.call(o,'id'))return null;var v=o.id,t=typeof v;
+  if(!((t==='string')||(t==='number'&&isFinite(v))))return null;if(HOP.call(C.all,'id'))return null;var k=t+':'+v;if(HOP.call(m,k))return null;m[k]=o;n++}return m}
+ function eq(x,y,root){
+  if(x===undefined||y===undefined)throw BAIL;
+  var tx=typeof x,ty=typeof y;
+  if((tx==='number'&&!isFinite(x))||(ty==='number'&&!isFinite(y)))throw BAIL;
+  if(tx==='function'||ty==='function'||tx==='symbol'||ty==='symbol'||tx==='bigint'||ty==='bigint')throw BAIL;
+  if(x===y)return true;
+  if(x===null||y===null||tx!=='object'||ty!=='object')return false;
+  var ax=Array.isArray(x),ay=Array.isArray(y);if(ax!==ay)return false;
+  if(ax){if(x.length!==y.length)return false;var i;for(i=0;i<x.length;i++)if(!eq(x[i],y[i],false))break;if(i===x.length)return true;
+   /* listas de itens com código único (id): casa cada item pelo código — mesmo resultado, sem montar o texto de todos */
+   var mx=porId(x),my=mx&&porId(y);if(mx&&my){for(var id in mx){if(!HOP.call(my,id))return false;if(!eq(mx[id],my[id],false))return false}return true}
+   var sx=new Array(x.length),sy=new Array(y.length);for(i=0;i<x.length;i++){sx[i]=C.sub(x[i]);sy[i]=C.sub(y[i])}sx.sort();sy.sort();
+   for(i=0;i<sx.length;i++)if(sx[i]!==sy[i])return false;return true}
+  if(!plain(x)||!plain(y))throw BAIL;
+  var kx=chaves(x,root),ky=chaves(y,root);if(kx.length!==ky.length)return false;
+  var sy2={};for(var j=0;j<ky.length;j++)sy2[ky[j]]=1;
+  for(j=0;j<kx.length;j++){if(!HOP.call(sy2,kx[j]))return false;if(!eq(x[kx[j]],y[kx[j]],false))return false}
+  return true}
+ try{return eq(a,b,true)}catch(e){if(e===BAIL)return null;return null}}
+function _ordJ(a){if(!a||a.length<2)return a;var k=new Array(a.length),i;for(i=0;i<a.length;i++)k[i]={s:JSON.stringify(a[i]),x:a[i]};k.sort(function(p,q){return p.s<q.s?-1:(p.s>q.s?1:0)});for(i=0;i<a.length;i++)a[i]=k[i].x;return a}
+function _memoSig(fn,x,f){var raw;try{raw=JSON.stringify(x)}catch(e){return f(x)}if(raw===undefined)return f(x);var c=fn._c||(fn._c=[]);for(var i=0;i<c.length;i++)if(c[i].r===raw){if(i){var h=c.splice(i,1)[0];c.unshift(h)}return c[0].s}
+ var s=f(x);c.unshift({r:raw,s:s});if(c.length>4)c.pop();return s}
+function _extCanon(x){if(Array.isArray(x)){var a=x.map(_extCanon);_ordJ(a);return a}if(x&&typeof x==='object'){var o={};Object.keys(x).sort().forEach(function(k){if(k==='rev'||k==='dev'||k==='at'||k==='by'||k==='weekAt'||k==='monthAt'||k==='fm')return;o[k]=_extCanon(x[k])});return o}return x}
+function _extSig(x){return _memoSig(_extSig,x,function(x){return JSON.stringify(_extCanon(x||null))})}
 function _extAllReady(){return EXT.ready.sem&&EXT.ready.desp&&EXT.ready.gest}
 function _extSchedule(){clearTimeout(EXT.timer);EXT.timer=setTimeout(function(){if(EXT.boot&&!_extAllReady())return;EXT.boot=false;_rRenderSeguro()},90)}
 function _extSet(k,v){var sg=_extSig(v),mud=sg!==EXT.last[k];EXT.last[k]=sg;EXT.ready[k]=true;if(k==='sem')SEM=v||null;else if(k==='desp')DESP=v||null;else GEST=v||null;if(!mud&&!EXT.boot)return;if(_extAllReady()){EXT.boot=false;_extSchedule()}else if(!EXT.deadline){EXT.deadline=setTimeout(function(){EXT.boot=false;_extSchedule()},2200)}}
 
 
 function uid(){return Math.random().toString(36).slice(2,9)}
-function fmt(c){var n=c<0,a=Math.abs(c)/100;return (n?'-':'')+'R$'+a.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}
+var _fmtNF=null;try{_fmtNF=new Intl.NumberFormat('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})}catch(e){} /* 19/12: criado uma vez só; mesmo resultado */
+function fmt(c){var n=c<0,a=Math.abs(c)/100;return (n?'-':'')+'R$'+(_fmtNF?_fmtNF.format(a):a.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2}))}
 function margemPct(ganho,desp){return ganho>0?((ganho-desp)/ganho)*100:null}
 function fmtPct(v){return (v===null||v===undefined||!isFinite(v))?'—':v.toFixed(1).replace('.',',')+'%'}
 function parseVal(s){if(!s)return 0;s=String(s).trim().replace(/R\$\s?/gi,'');var n=/^-/.test(s);s=s.replace(/-/g,'').replace(/\./g,'').replace(',','.');var v=parseFloat(s);if(isNaN(v))v=0;return Math.round(v*100)*(n?-1:1)}
@@ -1748,12 +1785,14 @@ function _rMeusArray(mm){return Object.keys(mm||{}).filter(function(p){return mm
 var DEV=(function(){try{var d=localStorage.getItem('guimas_dev');if(!d){d=uid()+uid();localStorage.setItem('guimas_dev',d)}return d}catch(e){return uid()}})();
 var SYNC={ref:null,connRef:null,probeRef:null,semRef:null,despRef:null,gestRef:null,online:false,pendingPush:false,pushTimer:null,retryTimer:null,started:false,starting:false,gotRemote:false,temSync:false,lastToastAt:0,pendingRemote:null,renderPending:false,remoteLast:null,localDirty:false,pushInFlight:false,pushToken:0,pushWatch:null};
 var RDIRTY_KEY='guimas_resultados_dirty_v36';try{SYNC.localDirty=localStorage.getItem(RDIRTY_KEY)==='1'}catch(e){}
-function _rCanonSync(x,root){if(Array.isArray(x)){var a=x.map(function(v){return _rCanonSync(v,false)});a.sort(function(u,v){var A=JSON.stringify(u),B=JSON.stringify(v);return A<B?-1:(A>B?1:0)});return a}if(x&&typeof x==='object'){var o={};Object.keys(x).sort().forEach(function(k){if(root&&(k==='rev'||k==='dev'))return;o[k]=_rCanonSync(x[k],false)});return o}return x}
-function _rSyncSig(x){return JSON.stringify(_rCanonSync(x||{},true))}
-function _rSyncIgual(a,b){return _rSyncSig(a)===_rSyncSig(b)}
-function _rCanonBusiness(x,root){if(Array.isArray(x)){var a=x.map(function(v){return _rCanonBusiness(v,false)});a.sort(function(u,v){var A=JSON.stringify(u),B=JSON.stringify(v);return A<B?-1:(A>B?1:0)});return a}if(x&&typeof x==='object'){var o={};Object.keys(x).sort().forEach(function(k){if(k==='at'||k==='by'||(root&&(k==='rev'||k==='dev'||k==='meta')))return;var v=_rCanonBusiness(x[k],false);if(Array.isArray(v)&&v.length===0)return;if(v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===0)return;o[k]=v});return o}return x}
-function _rBusinessSig(x){return JSON.stringify(_rCanonBusiness(x||{},true))}
-function _rBusinessIgual(a,b){return _rBusinessSig(a)===_rBusinessSig(b)}
+function _rCanonSync(x,root){if(Array.isArray(x)){var a=x.map(function(v){return _rCanonSync(v,false)});_ordJ(a);return a}if(x&&typeof x==='object'){var o={};Object.keys(x).sort().forEach(function(k){if(root&&(k==='rev'||k==='dev'))return;o[k]=_rCanonSync(x[k],false)});return o}return x}
+function _rSyncSig(x){return _memoSig(_rSyncSig,x,function(x){return JSON.stringify(_rCanonSync(x||{},true))})}
+var _CFGS={all:{},root:{rev:1,dev:1},empty:false,sub:function(v){return JSON.stringify(_rCanonSync(v,false))}};
+function _rSyncIgual(a,b){var r=_eqC(a,b,_CFGS);return r===null?_rSyncSig(a)===_rSyncSig(b):r}
+function _rCanonBusiness(x,root){if(Array.isArray(x)){var a=x.map(function(v){return _rCanonBusiness(v,false)});_ordJ(a);return a}if(x&&typeof x==='object'){var o={};Object.keys(x).sort().forEach(function(k){if(k==='at'||k==='by'||(root&&(k==='rev'||k==='dev'||k==='meta')))return;var v=_rCanonBusiness(x[k],false);if(Array.isArray(v)&&v.length===0)return;if(v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===0)return;o[k]=v});return o}return x}
+function _rBusinessSig(x){return _memoSig(_rBusinessSig,x,function(x){return JSON.stringify(_rCanonBusiness(x||{},true))})}
+var _CFGB={all:{at:1,by:1},root:{rev:1,dev:1,meta:1},empty:true,sub:function(v){return JSON.stringify(_rCanonBusiness(v,false))}};
+function _rBusinessIgual(a,b){var r=_eqC(a,b,_CFGB);return r===null?_rBusinessSig(a)===_rBusinessSig(b):r}
 function _rSetDirty(v){SYNC.localDirty=!!v;try{localStorage.setItem(RDIRTY_KEY,v?'1':'0')}catch(e){}_rRefreshPill()}
 function _rRefreshPill(){if(!SYNC.ref){setPill('','⚪ sem sync');return}if(!SYNC.online){setPill('wait','🟡 offline — na fila');return}var igual=!!(SYNC.remoteLast&&_rBusinessIgual(state,SYNC.remoteLast));if(SYNC.pushInFlight){setPill('wait','🟡 enviando…');return}if(SYNC.localDirty||SYNC.pendingPush||!igual){setPill('wait','🟡 sincronizando…');return}setPill('on','🟢 sincronizado')}
 function inputFocused(){var a=document.activeElement;return !!(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'||a.tagName==='SELECT'))}
