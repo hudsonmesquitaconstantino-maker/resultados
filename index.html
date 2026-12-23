@@ -570,7 +570,7 @@ html.gsplOn.gsplFull,html.gsplOn.gsplFull body,html.gsplOn.gsplFull body.locked{
 
 <script>
 /* ============ APP RESULTADO — consolida Semanal + Despesas + Gestão ============ */
-var APP_VER=89; var APP_DATE='22/12/2026';
+var APP_VER=90; var APP_DATE='23/12/2026';
 var KEY='guimas_consolidado_v1';
 var TAB='saldo', askCb=null, BM_ID=null;
 /* estado PRÓPRIO (único que este app escreve) */
@@ -1353,10 +1353,18 @@ function mesDeData(d){ /* 'dd/mm/aaaa' -> 'AGOSTO/2026' */
  if(isNaN(mm)||isNaN(yy)||mm<1||mm>12) return '';
  return MESES[mm-1]+'/'+yy;
 }
+/* v90 (Hudson 23/12): o mês fecha com o que entrou e saiu de verdade, com a compra de carro junto (fica negativo se for o caso);
+   ao lado aparece quanto sobraria sem a compra, porque o dinheiro virou carro. Reconhece pelo nome no Despesas: começa com "Compra" ou "Quitação" e tem as letras da placa. */
+function _invCarro(i){if(!i||i.del||!((Number(i.v)||0)>=100000))return 0;if(!/^(compra|quitacao)\b/.test(_pcTx(i.desc)))return 0;var ch=[];Object.keys((GEST&&GEST.carros)||{}).forEach(function(k){var c=GEST.carros[k];if(c)ch.push(norPlaca(c.placa||k))});var x=norPlaca(i.desc);
+ var ok=ch.some(function(k){return x.indexOf(k)>=0})||(String(i.desc||'').match(/\b[A-Z]{3}\b/g)||[]).some(function(w){return ch.some(function(k){return k.slice(0,3)===w})});return ok?Number(i.v)||0:0}
+function _invSoma(l,soPago){var t=0;toArr(l).forEach(function(i){if(!soPago||(i&&i.s==='paid'))t+=_invCarro(i)});return t}
+function _invMesAtual(soPago){var h=despMesRefFechado();return h?_invSoma(h.items,true):_invSoma(despItens(),soPago)}
+function _invLista(l,mes){var p=String(mes||'').split('/'),mm=('0'+(MESES.indexOf(p[0])+1)).slice(-2);return toArr(l).filter(function(i){return i&&i.s==='paid'&&_invCarro(i)>0}).sort(function(a,b){return (parseInt(a.day,10)||0)-(parseInt(b.day,10)||0)}).map(function(i){return {d:('0'+(parseInt(i.day,10)||1)).slice(-2)+'/'+mm,t:String(i.desc||'').trim().replace(/^compra (d[oae] )?/i,''),v:Number(i.v)||0}})}
+function _invBox(tot,res,l){if(!(tot>0))return '';return '<div class="rxInv"><div class="l"><span>Compra de carro</span><b>'+fmt(tot)+'</b></div>'+(l||[]).map(function(x){return '<div class="i"><span>'+x.d+' · '+esc(x.t.charAt(0).toUpperCase()+x.t.slice(1))+'</span><span>'+fmt(x.v)+'</span></div>'}).join('')+'<div class="l s"><span>Sem a compra, sobraria</span><b class="'+(res+tot<0?'bad':'ok')+'">'+(res+tot<0?'−':'')+fmt(Math.abs(res+tot))+'</b></div></div>'}
 function montaMeses(){
  var mapa={};
  function add(k,g,dsp,sem){
-  if(!mapa[k])mapa[k]={mes:k,ganho:0,desp:0,semanas:0};
+  if(!mapa[k])mapa[k]={mes:k,ganho:0,desp:0,semanas:0,inv:0};
   mapa[k].ganho+=g;mapa[k].desp+=dsp;mapa[k].semanas+=sem;
  }
  /* Semanas já fechadas: rateio real por dia. */
@@ -1378,15 +1386,15 @@ function montaMeses(){
  /* Despesas fechadas: cada competência usa o total efetivamente pago daquele histórico. */
  if(DESP)toArr(DESP.history).filter(function(m){return m&&!m.del}).forEach(function(m){
   var k=String((m&&m.month)||'').toUpperCase();if(!k)return;
-  add(k,0,(m.paid||0),0);
+  add(k,0,(m.paid||0),0);mapa[k].inv=(mapa[k].inv||0)+_invSoma(m.items,true);mapa[k].invL=(mapa[k].invL||[]).concat(_invLista(m.items,k));
  });
  /* Se Despesas ainda NÃO fechou uma competência que já começou, mantenha o pago atual visível.
     Não cria setembro antecipadamente em 31/08 só porque o fechamento de agosto já avançou o app. */
  if(DESP){
   var kd=String(DESP.month||'').toUpperCase(),krCal=mesRef().label;
   if(kd&&mesDepoisDoInicio(kd)&&ordemMes(kd)<=ordemMes(krCal)&&!histDespMes(kd)){
-   var pd=0;toArr(DESP.items).filter(function(i){return i&&!i.del&&(!i.mes||String(i.mes).toUpperCase()===kd)}).forEach(function(i){if(i.s==='paid')pd+=(i.v||0)});
-   add(kd,0,pd,0);mapa[kd].despAberta=true;
+   var pd=0,pi=0;toArr(DESP.items).filter(function(i){return i&&!i.del&&(!i.mes||String(i.mes).toUpperCase()===kd)}).forEach(function(i){if(i.s==='paid'){pd+=(i.v||0);pi+=_invCarro(i)}});
+   add(kd,0,pd,0);mapa[kd].inv=(mapa[kd].inv||0)+pi;mapa[kd].invL=_invLista(DESP.items,kd);mapa[kd].despAberta=true;
   }
  }
  var auto=Object.keys(mapa).filter(mesDepoisDoInicio);
@@ -1417,7 +1425,7 @@ function montaMeses(){
   var extraM=0,extraD=0;
   manuais().forEach(function(m){if(m&&String(m.mes||'').toUpperCase()===kr){extraM+=(m.ganho||0);extraD+=(m.desp||0)}});
   mapa[kr].ganho=entradas()+extraM;
-  mapa[kr].desp=saidas()+extraD;
+  mapa[kr].inv=_invMesAtual(true);mapa[kr].desp=saidas()+extraD;
   mapa[kr].projGanho=ganhoProjetadoMes()+extraM;
   mapa[kr].projDesp=despesasProjetadasMes()+extraD;
   mapa[kr].andamento=true;
@@ -1960,6 +1968,31 @@ function _pcEmprestimos(mapa,desde,ate,hojeD){
   }
   L.emp.push(info)});
 }
+/* ===== v90 (Hudson 23/12/2026): quem pagou a oficina =====
+   • nas NOSSAS oficinas quem paga é a gente, tudo; a parte do motorista ele devolve no Semanal (já entra no que ele pagou).
+     → conta como gasto o valor inteiro. Antes contava só a nossa metade E o que ele devolvia: a mesma metade duas vezes.
+   • na oficina DELE quem paga é ele, tudo; a nossa parte ele desconta do semanal (já entrou menos dinheiro).
+     → não conta de novo. Antes a nossa metade saía duas vezes: no semanal menor e no gasto.
+   Como sabe: o nome da oficina no Gestão ("mecânico do Fulano", "borracheiro do Fulano" ou só o nome do motorista).
+   Nome que atende 3 carros ou mais é oficina nossa, mesmo com "do" no meio (ex.: torneiro do nosso mecânico). */
+var _PC_PROF=/^(mecanico|eletricista|borracheiro|lanterneiro|pintor|capoteiro|torneiro|oficina|auto ?eletrica) ?(d[oae] )?(.+)$/;
+function _pcTx(s){return String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim()}
+function _pcNossas(){var c={},r={},ms=(GEST&&GEST.manutencoes)||{};Object.keys(ms).forEach(function(id){var m=ms[id];if(!m||m.del)return;toArr(m.blocos).forEach(function(b){var n=b&&_pcTx(b.nome);if(n&&!(n.match(_PC_PROF)||[])[2])(c[n]=c[n]||{})[norPlaca(m.carro)]=1})});Object.keys(c).forEach(function(n){if(Object.keys(c[n]).length>=3)r[n]=1});return r}
+function _pcOficinaDele(nome,mot,nossas){var n=_pcTx(nome);if(!n)return false;if(/motorista/.test(n))return true;var p=_pcTx(mot).split(' ')[0]||'',f=n.match(_PC_PROF);
+ if(f){var q=f[3].split(' ')[0];if(p.length>2&&q===p)return !nossas[n];return !!f[2]&&!nossas[q]}
+ return p.length>2&&n===p&&!nossas[n]}
+/* {ele:true} = o motorista pagou tudo; senão, quais mãos de obra foram na oficina dele */
+function _pcQuemPagou(m,nossas){var mot=String(m.motorista||'').trim();if(!mot||/guimas/i.test(mot))return {ele:false,b:function(){return false}};
+ var bs=toArr(m.blocos).filter(function(b){return b&&(_pcTx(b.nome)||Number(b.valor)>0)}),d=function(b){return _pcOficinaDele(b.nome,mot,nossas)};
+ return {ele:bs.length>0&&bs.every(d),b:d}}
+/* o que vocês pagam no Despesas com a placa no nome: caução devolvida, multa e imposto ("Devolução caução KYI", "Imposto carro PXO e QQF"). Sai do carro no mês em que foi pago */
+function _pcCarrosNoTexto(desc,chaves){var x=norPlaca(desc),a=chaves.filter(function(k){return x.indexOf(k)>=0});if(a.length)return a;
+ var pf={};chaves.forEach(function(k){(pf[k.slice(0,3)]=pf[k.slice(0,3)]||[]).push(k)});var r=[];(String(desc||'').match(/\b[A-Z]{3}\b/g)||[]).forEach(function(w){if(pf[w]&&pf[w].length===1&&r.indexOf(pf[w][0])<0)r.push(pf[w][0])});return r}
+/* quando o carro foi comprado e por quanto (Despesas: "Compra Polo 26 QSS") */
+function _pcCompra(k){if(!DESP)return null;var r=null,ch=Object.keys((GEST&&GEST.carros)||{}).map(function(q){return norPlaca((GEST.carros[q]||{}).placa||q)});
+ toArr(DESP.history).filter(function(h){return h&&!h.del}).map(function(h){return [h.month,h.items]}).concat([[DESP.month,DESP.items]]).forEach(function(p){var q=String(p[0]||'').split('/'),mm=('0'+(MESES.indexOf(q[0].toUpperCase())+1)).slice(-2);
+  toArr(p[1]).forEach(function(i){if(!i||i.s!=='paid'||!(_invCarro(i)>0)||!/^compra/i.test(String(i.desc||'').trim()))return;var cs=_pcCarrosNoTexto(i.desc,ch);if(cs.length===1&&cs[0]===k)r={d:('0'+(parseInt(i.day,10)||1)).slice(-2)+'/'+mm+'/'+(q[1]||''),dt:new Date(+q[1],MESES.indexOf(q[0].toUpperCase()),parseInt(i.day,10)||1),v:Number(i.v)||0}})});return r}
+function _pcOutroGasto(desc){var t=_pcTx(desc);if(/devolu/.test(t)&&/cauca|calca/.test(t))return 'caução devolvida';if(/\b(impostos?|ipva|licenciamento|grt)\b/.test(t))return 'imposto';if(/\bmultas?\b/.test(t))return 'multa';return ''}
 function pcDados(){
  var hojeD=new Date();hojeD=new Date(hojeD.getFullYear(),hojeD.getMonth(),hojeD.getDate());
  var inicio=_pcInicio()||somaDias(hojeD,-30),desde=inicio;
@@ -1985,35 +2018,37 @@ function pcDados(){
   try{_pcEmprestimos(mapa,desde,ate,hojeD)}catch(e){}
  }
  if(GEST&&GEST.manutencoes){
-  Object.keys(GEST.manutencoes).forEach(function(id){var m=GEST.manutencoes[id];if(!m)return;var k=norPlaca(m.carro);if(!mapa[k])return;
+  var _nossas=_pcNossas();
+  Object.keys(GEST.manutencoes).forEach(function(id){var m=GEST.manutencoes[id];if(!m)return;var k=norPlaca(m.carro);if(!mapa[k])return;var _qp=_pcQuemPagou(m,_nossas),vE=0;
    /* v76 (Hudson 08/11): cada item conta no mês da SUA competência, como no fechamento do Gestão e no Despesas —
       peça na data dela (já paga e contabilizada no mês em que foi comprada), mão de obra na data do serviço.
       Antes a manutenção inteira caía na data de fim (peças de outubro somavam em novembro). */
    var leg=m.dataFim||m.dataIni,d=_pcISO(leg),v=0,its=[],dentro=function(x){var q=_pcISO(x);return q&&q>=desde&&q<=ate};
    toArr(m.pecas).forEach(function(p){if(p&&!p.pendenteFinanceiro&&dentro(p.data||m.dataPecasPadrao||leg)){v+=Number(p.valor)||0;if(p.desc)its.push(p.desc)}});
-   toArr(m.blocos).forEach(function(b){if(b&&!b.pendenteFinanceiro&&dentro(b.dataFim||b.dataIni||leg)){v+=Number(b.valor)||0;var t=toArr(b.servicos).join(', ');if(t)its.push(t)}});
+   toArr(m.blocos).forEach(function(b){if(b&&!b.pendenteFinanceiro&&dentro(b.dataFim||b.dataIni||leg)){v+=Number(b.valor)||0;if(!_qp.ele&&_qp.b(b))vE+=Number(b.valor)||0;var t=toArr(b.servicos).join(', ');if(t)its.push(t)}});
    var vAll=0;toArr(m.pecas).forEach(function(p){if(p&&!p.pendenteFinanceiro)vAll+=Number(p.valor)||0});toArr(m.blocos).forEach(function(b){if(b&&!b.pendenteFinanceiro)vAll+=Number(b.valor)||0});
    var outro=Math.round(vAll*100)!==Math.round(v*100);v=Math.round(v*100);if(!v)return;if(!d||d<desde||d>ate)d=null;
    /* v64 (28/10/2026): só a NOSSA parte da manutenção. Quem pagou vem do Gestão (divMot: 0 nossa · 50 meio a meio · 100 motorista);
       manutenção antiga sem escolha: com nome de motorista = meio a meio, sem motorista ou "GuimasCar" = 100% nossa */
    var dv=(m.divMot===0||m.divMot===50||m.divMot===100)?m.divMot:((String(m.motorista||'').trim()&&!/guimas/i.test(m.motorista))?(_pcEmVenda(m)?100:50):0);
-   var vt=v;v=Math.round(vt*(100-dv)/100);mapa[k].manTot=(mapa[k].manTot||0)+vt;if(dv)mapa[k].nDiv=(mapa[k].nDiv||0)+1;
+   var vt=v;vE=_qp.ele?vt:Math.min(Math.max(vt,0),Math.round(vE*100));v=vt-vE;mapa[k].manTot=(mapa[k].manTot||0)+vt;mapa[k].manEle=(mapa[k].manEle||0)+vE;
    var _ini=_pcISO(m.dataIni),_fim=_pcISO(m.dataFim||m.dataIni);
-   mapa[k].man+=v;mapa[k].nMan++;mapa[k].manut.push({d:d||_fim||_ini,v:v,vt:vt,dv:dv,ini:d?_ini:null,fim:d?_fim:null,parte:!d,outro:outro,t:its.join(' · ')})});
+   mapa[k].man+=v;mapa[k].nMan++;mapa[k].manut.push({d:d||_fim||_ini,v:v,vt:vt,vE:vE,dv:dv,ini:d?_ini:null,fim:d?_fim:null,parte:!d,outro:outro,t:its.join(' · ')})});
  }
  if(DESP){
   var chaves=lista.map(function(x){return x.k});
   /* v72 (Hudson 03/11): só SEGURO (categoria "Seguros" do Despesas) e só o que já venceu dentro do período.
      Antes entrava qualquer conta com a placa no nome e as contas do mês que ainda vão vencer — no "1 mês"
      somava o seguro de outubro E o de novembro (que ainda não venceu), quase o dobro. */
-  var addDesp=function(it,mesLabel){if(!it||it.del)return;if(String(it.cat||'')!=='seguro')return;var l=limitesMesLabel(mesLabel);if(!l)return;var d=new Date(l.ini.getFullYear(),l.ini.getMonth(),Math.min(l.fim.getDate(),parseInt(it.day,10)||1));if(d<desde||d>ate||d>hojeD)return;
+  var addDesp=function(it,mesLabel){if(!it||it.del)return;var _og=String(it.cat||'')!=='seguro'&&it.s==='paid'?_pcOutroGasto(it.desc):'';if(String(it.cat||'')!=='seguro'&&!_og)return;var l=limitesMesLabel(mesLabel);if(!l)return;var d=new Date(l.ini.getFullYear(),l.ini.getMonth(),Math.min(l.fim.getDate(),parseInt(it.day,10)||1));if(d<desde||d>ate||d>hojeD)return;
+   if(_og){var cs=_pcCarrosNoTexto(it.desc,chaves),vo=Number(it.v)||0;cs.forEach(function(k,i){var p=Math.round(vo/cs.length);if(i===cs.length-1)p=vo-p*(cs.length-1);mapa[k].out=(mapa[k].out||0)+p;mapa[k].contas.push({d:d,v:p,t:it.desc,og:_og})});return}
    var txt=norPlaca(it.desc);for(var i=0;i<chaves.length;i++){if(txt.indexOf(chaves[i])>=0){var x=mapa[chaves[i]];x.desp+=(Number(it.v)||0);x.contas.push({d:d,v:Number(it.v)||0,t:it.desc});return}}};
   toArr(DESP.history).filter(function(h){return h&&!h.del}).forEach(function(h){toArr(h.items).forEach(function(it){addDesp(it,h.month)})});
   var atual=String(DESP.month||'').toUpperCase();toArr(DESP.items).forEach(function(it){if(it&&(!it.mes||String(it.mes).toUpperCase()===atual))addDesp(it,atual)});
  }
  var despIni=null;if(DESP)toArr(DESP.history).filter(function(h){return h&&!h.del}).forEach(function(h){var l=limitesMesLabel(h.month);if(l&&(!despIni||l.ini<despIni))despIni=l.ini});
  if(!despIni&&DESP){var la=limitesMesLabel(DESP.month);if(la)despIni=la.ini}
- lista.forEach(function(x){x.lucro=x.rec-x.man-x.desp;x.nSem=Object.keys(x.sem).length});
+ lista.forEach(function(x){x.desp+=(x.out||0);x.lucro=x.rec-x.man-x.desp;x.nSem=Object.keys(x.sem).length});
  var dias=Math.max(1,Math.round((ate-desde)/86400000)+1);
  return {lista:lista,desde:desde,ate:ate,inicio:inicio,dias:dias,semPlaca:semPlaca,despIni:despIni};
 }
@@ -2061,12 +2096,12 @@ function pcConfHtml(D,soK){var l=(D.conf||[]).filter(function(a){return !soK||a.
 function pcAnalise(){
  var D=pcDados(),sem=_pcSemanasPeriodo(D.desde,D.ate);
  var ls=D.lista.filter(function(x){return x.c.status!=='pessoal'&&!ehMeu(x.c)});
- ls.forEach(function(x){x.gasto=x.man+x.desp;x.semSem=Math.max(0,sem-x.nSem);x.diasOf=_pcDiasOficina(x,D.desde);x.cor=x.lucro<0?'r':'g'});
+ var _ws=window.rxSemanasDoPeriodo?window.rxSemanasDoPeriodo(D):[];ls.forEach(function(x){x.gasto=x.man+x.desp;x.cp=_pcCompra(x.k);x.semT=x.cp&&_ws.length===sem?_ws.filter(function(w){return w.ab||w.fim>=x.cp.dt}).length:sem;if(x.semT<x.nSem)x.semT=x.nSem;x.semSem=Math.max(0,x.semT-x.nSem);x.diasOf=_pcDiasOficina(x,D.desde);x.cor=x.lucro<0?'r':'g'});
  D.ls=ls;D.sem=sem;try{D.conf=pcConferir(D)}catch(e){D.conf=[]}return D;
 }
 function _pcMotivo(x,D){
  if(x.lucro<0){if(x.semSem>=2)return x.semSem+' semanas sem pagar';if(x.diasOf>=5)return x.diasOf+' dias na oficina';return 'gastou mais do que entrou'}
- return 'pagou '+x.nSem+' de '+D.sem+' semana'+(D.sem>1?'s':'');
+ return 'pagou '+x.nSem+' de '+x.semT+' semana'+(x.semT>1?'s':'');
 }
 /* v66 (Hudson 28/10): porcentagens — tudo em relação ao que os motoristas pagaram (o que entrou) */
 function _pcP(v,base){return base>0?' <small class="pcPct">'+fmtPct(v/base*100)+'</small>':''}
@@ -2123,7 +2158,7 @@ function pcDet(k){
  h+=_r2Eq('O motorista pagou','<span class="g">'+fmt(x.rec)+'</span>'+(x.rec>0?' <small class="pcPct">100%</small>':''))+_r2Eq('Manutenção (nossa parte)','<span class="r">− '+fmt(x.man)+'</span>'+_pcP(x.man,x.rec))+_r2Eq('Seguro da placa','<span class="r">− '+fmt(x.desp)+'</span>'+_pcP(x.desp,x.rec))+_r2Eq('Lucro','<span class="'+_r2Cls(x.lucro)+'">'+fmt(x.lucro)+'</span>'+_pcP(x.lucro,x.rec),'tot');
  if(x.rec>0)h+='<div class="r2sub" style="margin-top:6px">'+(x.lucro>=0?'De cada R$ 100 que o motorista pagou, sobraram R$ '+Math.round(x.lucro/x.rec*100)+' de lucro.':'Gastou mais do que entrou: o prejuízo foi '+fmtPct(-x.lucro/x.rec*100)+' do que o motorista pagou.')+'</div>';
  var fipe=Math.round((c.valorRef||0)*100);
- if(fipe>0&&D.sem>=4){var anual=Math.round(x.lucro/D.sem*52);h+='<div class="r2sub" style="margin-top:10px">O carro vale '+fmt(fipe)+' (FIPE). '+(anual>=0?'Nesse ritmo, dá '+fmt(anual)+' de lucro por ano — '+fmtPct(anual/fipe*100)+' do valor dele.':'Nesse ritmo, dá <b>'+fmt(-anual)+' de prejuízo por ano</b>.')+'</div>'}
+ if(fipe>0&&x.semT>=(x.cp?12:4)){var anual=Math.round(x.lucro/x.semT*52);h+='<div class="r2sub" style="margin-top:10px">O carro vale '+fmt(fipe)+' (FIPE). '+(anual>=0?'Nesse ritmo, dá '+fmt(anual)+' de lucro por ano — '+fmtPct(anual/fipe*100)+' do valor dele.':'Nesse ritmo, dá <b>'+fmt(-anual)+' de prejuízo por ano</b>.')+'</div>'}
  /* v79: de onde veio cada real do "O motorista pagou" */
  var _rr=(x.recs||[]).slice().sort(function(a,b){return (b.fim||0)-(a.fim||0)}),_eL=(x.emp||[]).filter(function(e){return !e.tipo&&e.val>0}),_eX=(x.emp||[]).filter(function(e){return e.tipo==='saiu'});
  if(_rr.length||_eL.length||_eX.length){h+='<div class="r2lbl" style="margin-top:16px"><span>De onde veio o que entrou</span><span>'+fmt(x.rec)+'</span></div>';
@@ -3056,6 +3091,9 @@ html.rx{--bg:#07080A;--card:#131417;--card2:#1C1D21;--bord:rgba(255,255,255,.09)
 .rxTb .v{font:600 13px/1.1 var(--disp);color:#0B0C0E;font-variant-numeric:tabular-nums;white-space:nowrap}
 .rxTb.esc .n,.rxTb.esc .v{color:var(--tx)}
 #view.rxAnima .rxTb{animation:rxSobe .5s var(--mv) both}
+.rxInv{margin-top:14px;padding:12px 14px;border-radius:16px;background:rgba(255,255,255,.05);font-size:15px;color:var(--tx)}.rxInv .l,.rxInv .i{display:flex;justify-content:space-between;gap:12px;align-items:baseline}.rxInv .l b{font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}.rxInv .l b.ok{color:var(--ok)}.rxInv .l b.bad{color:var(--bad)}.rxInv .i{font-size:13px;color:var(--tx2);margin-top:5px}.rxInv .i span:last-child{white-space:nowrap}.rxInv .s{margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.08)}
+/* v90: iPhone de tela menor — valor inteiro dentro do cartão */
+@media(max-width:400px){.rxHero .rxBig{font-size:29px!important;letter-spacing:-1px!important}.rxCT{padding-left:10px!important;padding-right:8px!important}.rxCT .r{gap:7px!important}.rxCT .r>div:last-child{min-width:0}.rxCT .v{font-size:14px!important;letter-spacing:-.3px}.rx3 .v{font-size:13.5px!important;letter-spacing:-.3px}}
 </style>
 <script id="rxJs">
 (function(){
@@ -3133,7 +3171,7 @@ window.rxTodasContas=function(){var r=mesRef(),g=contasPorDia(),pend=despPendent
  r2Sheet(h)};
 viewSaldo=function(){
  var r=mesRef(),fim=diasNoMes(),dh=diaHoje(),pf=previsao(fim),s=saldo(),ent=entradas(),sai=saidas(),med=mediaSemanal(),rec=aReceberAberto();
- var hj=new Date(),h=fonteAviso();
+ var hj=new Date(),h=fonteAviso(),_iT=_invMesAtual(false);
  h+=head(cap(SEMANA[hj.getDay()])+', '+hj.getDate()+' de '+String(MESES[hj.getMonth()]).toLowerCase(),'Este mês');
  var fe=pf.ganho>0?ent/pf.ganho:0,fs=pf.despesa>0?sai/pf.despesa:0;
  h+='<section class="rxCard rxHero"><div class="rxTop">'+aneis(112,[{f:fe,c:VERDE},{f:fs,c:VERM}],'<b>'+dh+'</b><small>de '+fim+'</small>',11)+
@@ -3142,7 +3180,7 @@ viewSaldo=function(){
   '<div class="rxPr"><div><i style="background:'+VERDE+'"></i><span>Entrou</span><b>'+fmt(ent)+'</b><em>de '+curto(pf.ganho)+'</em></div>'+
   '<div><i style="background:'+VERM+'"></i><span>Saiu</span><b>'+fmt(sai)+'</b><em>de '+curto(pf.despesa)+'</em></div>'+
   '<div><i style="background:'+(s<0?VERM:'#F2F3F4')+'"></i><span>Sobrou até hoje</span><b'+(s<0?' style="color:var(--bad)"':'')+'>'+sgn(s)+'</b></div>'+
-  (rec?'<div><i style="background:'+AMB+'"></i><span>Falta receber da semana</span><b>'+fmt(rec)+'</b></div>':'')+'</div></section>';
+  (rec?'<div><i style="background:'+AMB+'"></i><span>Falta receber da semana</span><b>'+fmt(rec)+'</b></div>':'')+'</div>'+_invBox(_iT,pf.saldo)+'</section>';
  /* faixa de dias */
  var g=contasPorDia(),tiles=[];
  if(g.atr.length)tiles.push({k:'atr',sm:'antes',b:g.atr.length,wide:1});
@@ -3191,20 +3229,21 @@ viewMes=function(){
  var lista=Object.keys(anos).map(Number).sort(function(a,b){return a-b});
  if(!RX.ano||lista.indexOf(RX.ano)<0)RX.ano=lista.filter(function(y){return meses.some(function(m){return m.mes.split('/')[1]==String(y)})}).pop()||yA;
  var Y=RX.ano,ix=lista.indexOf(Y),ms=meses.filter(function(m){return m.mes.split('/')[1]===String(Y)}),map={};ms.forEach(function(m){map[m.mes.split('/')[0]]=m});
- var tg=0,td=0;ms.forEach(function(m){tg+=m.ganho;td+=m.desp});var tr=tg-td;
+ var tg=0,td=0,ti=0;ms.forEach(function(m){tg+=m.ganho;td+=m.desp;ti+=(m.inv||0)});var tr=tg-td;
  h+='<div class="rxAno"><button onclick="rxAno('+(lista[ix-1]||0)+')"'+(ix>0?'':' disabled')+' aria-label="Ano anterior">‹</button><b>'+Y+'</b><button onclick="rxAno('+(lista[ix+1]||0)+')"'+(ix<lista.length-1?'':' disabled')+' aria-label="Próximo ano">›</button></div>';
  var cron=ms.slice().sort(function(a,b){return MESES.indexOf(a.mes.split('/')[0])-MESES.indexOf(b.mes.split('/')[0])});
  h+='<section class="rxCard rxHero"><div class="rxL"><span>'+(Y===yA?'Resultado de '+Y+' até agora':'Resultado de '+Y)+'</span><span>'+ms.length+(ms.length===1?' mês':' meses')+'</span></div>'+(ms.length?bigM(tr):'<div class="rxSub">Nenhum mês neste ano.</div>');
  if(ms.length){var bm=null,wm=null;ms.forEach(function(m){var rr=m.ganho-m.desp;if(!bm||rr>bm.ganho-bm.desp)bm=m;if(!wm||rr<wm.ganho-wm.desp)wm=m});
   h+='<div class="rxChips">'+chip('margem '+fmtPct(margemPct(tg,td)),tr<0?'bad':'')+(ms.length>1?chip('melhor: '+cap(bm.mes.slice(0,3).toLowerCase())+' '+curto(bm.ganho-bm.desp),(bm.ganho-bm.desp)<0?'bad':'')+chip('pior: '+cap(wm.mes.slice(0,3).toLowerCase())+' '+curto(wm.ganho-wm.desp),(wm.ganho-wm.desp)<0?'bad':''):'')+'</div>';
-  h+='<div class="rx3" style="grid-template-columns:1fr 1fr"><div><div class="k"><i style="background:#F2F3F4"></i>Ganhos</div><div class="v">'+fmt(tg)+'</div></div><div><div class="k"><i style="background:'+VERM+'"></i>Despesas</div><div class="v">'+fmt(td)+'</div></div></div>'}
+  h+='<div class="rx3" style="grid-template-columns:1fr 1fr"><div><div class="k"><i style="background:#F2F3F4"></i>Ganhos</div><div class="v">'+fmt(tg)+'</div></div><div><div class="k"><i style="background:'+VERM+'"></i>Despesas</div><div class="v">'+fmt(td)+'</div></div></div>';
+  h+=_invBox(ti,tr)}
  h+='</section>';
  /* quadro dos 12 meses */
  var mx=1;ms.forEach(function(m){mx=Math.max(mx,Math.abs(m.ganho-m.desp))});
  h+='<section class="rxCard"><div class="rxL"><b>Mês a mês</b><span>toque num mês</span></div><div class="rxGrid">';
  MESES.forEach(function(M,i){var m=map[M],ab=cap(M.slice(0,3).toLowerCase());
   if(m){var rr=m.ganho-m.desp,a=(.16+.5*Math.abs(rr)/mx).toFixed(2),bg=rr<0?'rgba(255,107,99,'+a+')':'rgba(142,209,170,'+a+')',pr=m.andamento&&typeof m.projGanho==='number'?m.projGanho-m.projDesp:null;
-   h+='<div class="rxMt'+(m.andamento?' and':'')+'" style="background:'+bg+';animation-delay:'+(i*.03)+'s" onclick="r2MesDet(\''+esc(m.mes)+'\')"><div class="m">'+ab+(m.manual?' <span style="font-weight:500;opacity:.6">· planilha</span>':'')+'</div><div><div class="v">'+(rr<0?'−':'+')+curto(Math.abs(rr))+'</div><div class="s">'+(pr!=null?'prev. '+curto(pr):m.aguardaSemanal?'falta fechar':(function(){var g=margemPct(m.ganho,m.desp);return g==null?'':'margem '+Math.round(g)+'%'})())+'</div></div></div>'}
+   h+='<div class="rxMt'+(m.andamento?' and':'')+'" style="background:'+bg+';animation-delay:'+(i*.03)+'s" onclick="r2MesDet(\''+esc(m.mes)+'\')"><div class="m">'+ab+(m.manual?' <span style="font-weight:500;opacity:.6">· planilha</span>':'')+'</div><div><div class="v">'+(rr<0?'−':'+')+curto(Math.abs(rr))+'</div><div class="s">'+(m.inv>0&&pr==null?'sem o carro<br>'+(rr+m.inv<0?'−':'+')+curto(Math.abs(rr+m.inv)):pr!=null?'prev. '+curto(pr):m.aguardaSemanal?'falta fechar':(function(){var g=margemPct(m.ganho,m.desp);return g==null?'':'margem '+Math.round(g)+'%'})())+'</div></div></div>'}
   else if(Y<yA||(Y===yA&&i<mA))h+='<div class="rxMt vazio" onclick="rxLancar('+i+','+Y+')"><div class="m">'+ab+'</div><div class="s">+ lançar</div></div>';
   else h+='<div class="rxMt fut"><div class="m">'+ab+'</div></div>'});
  h+='</div></section>';
@@ -3218,6 +3257,7 @@ r2MesDet=function(k){
  var fm=m.ganho>0?Math.abs(rr)/m.ganho:0;
  h+='<div class="rxTop">'+aneis(92,[{f:Math.min(1,fm),c:rr<0?VERM:VERDE}],'<b>'+(mg==null?'—':Math.round(mg)+'%')+'</b><small>margem</small>',10)+'<div class="g"><div class="rxL"><span>Resultado</span></div>'+bigM(rr).replace('class="rxBig','class="rxBig" style="font-size:36px" data-x="')+'</div></div>';
  h+='<div class="rx3" style="grid-template-columns:1fr 1fr;margin-top:16px"><div><div class="k"><i style="background:#F2F3F4"></i>Ganhos</div><div class="v">'+fmt(m.ganho)+'</div></div><div><div class="k"><i style="background:'+VERM+'"></i>Despesas</div><div class="v">'+fmt(m.desp)+'</div></div></div>';
+ h+=_invBox(m.inv||0,rr,m.invL);
  if(m.semanas)h+='<div class="rxSub" style="margin-top:12px">'+m.semanas+' semana'+(m.semanas>1?'s':'')+' do Semanal tocam o mês.</div>';
  if((m.andamento||m.aguardaSemanal)&&typeof m.projGanho==='number'){var rp=m.projGanho-m.projDesp;
   h+='<div class="rxCard" style="margin:16px 0 0"><div class="rxL"><span>Previsão para o fechamento</span>'+chip('margem '+fmtPct(margemPct(m.projGanho,m.projDesp)),rp<0?'bad':'')+'</div><div class="rxMid'+(rp<0?' neg':'')+'" style="margin:6px 0 4px">'+midM(rp)+'</div>'+
@@ -3249,14 +3289,14 @@ viewCarros=function(){
  if(!GEST||!SEM){h+=head('Lucro de cada carro do Fábio','Carros')+'<section class="rxCard"><div class="rxSub" style="margin:0">Aguardando os dados do Gestão e do Semanal…</div></section>';return h}
  var D=pcAnalise(),ls=D.ls;
  h+='<div class="rxH" style="display:flex;align-items:flex-end;justify-content:space-between;gap:10px"><div><div class="e">Lucro de cada carro do Fábio</div><div class="t">Carros</div></div><button class="rxPerB" style="margin-bottom:4px" onclick="rxPer()">'+esc(perNome(D))+IC2.down+'</button></div>';
- var tl=0,tr=0,tm=0,td=0,tmt=0;ls.forEach(function(x){tl+=x.lucro;tr+=x.rec;tm+=x.man;td+=x.desp;tmt+=(x.manTot||0)});
+ var tl=0,tr=0,tm=0,td=0,tme=0,tout=0;ls.forEach(function(x){tl+=x.lucro;tr+=x.rec;tm+=x.man;td+=x.desp;tme+=(x.manEle||0);tout+=(x.out||0)});
  var nR=ls.filter(function(x){return x.lucro<0}).length,nG=ls.length-nR;
  var per=/^m:/.test(PC.per)?'em '+String(MESES[D.desde.getMonth()]).toLowerCase()+(D.ate<new Date(D.desde.getFullYear(),D.desde.getMonth()+1,0)?' (até hoje)':''):PC.per==='tudo'?'desde '+fmtDia(D.desde)+'/'+D.desde.getFullYear():PC.per==='30'?'no último mês':PC.per==='90'?'nos últimos 3 meses':'no último ano';
  var pc=function(v){return tr>0?fmtPct(v/tr*100):'—'};
  h+='<section class="rxCard rxHero"><div class="rxTop">'+aneis(96,[{f:tr>0?Math.min(1,Math.abs(tl)/tr):0,c:tl<0?VERM:VERDE}],'<b>'+(tr>0?Math.round(tl/tr*100)+'%':'—')+'</b><small>de lucro</small>',10)+
   '<div class="g"><div class="rxL"><span>A frota deu '+per+'</span></div>'+bigM(tl).replace('class="rxBig','class="rxBig" style="font-size:34px;letter-spacing:-1.1px" data-x="')+'<div class="rxSub" style="margin-top:2px">de <b>'+fmt(tr)+'</b> que os motoristas pagaram</div></div></div>'+
   split(tl>=0?[{v:tm,c:'bad'},{v:td,c:'warn'},{v:tl,c:'ok'}]:[{v:tr,c:'ok'},{v:-tl,c:'bad'}])+
-  '<div class="rx3" style="margin-top:4px"><div><div class="k"><i style="background:'+VERM+'"></i>Manutenção</div><div class="v">'+valS(tm)+'</div><div class="p">'+pc(tm)+'</div></div><div><div class="k"><i style="background:'+AMB+'"></i>Seguros</div><div class="v">'+valS(td)+'</div><div class="p">'+pc(td)+'</div></div><div><div class="k"><i style="background:'+(tl<0?VERM:VERDE)+'"></i>Lucro</div><div class="v">'+valS(tl)+'</div><div class="p">'+pc(tl)+'</div></div></div></section>';
+  '<div class="rx3" style="margin-top:4px"><div><div class="k"><i style="background:'+VERM+'"></i>Manutenção</div><div class="v">'+valS(tm)+'</div><div class="p">'+pc(tm)+'</div></div><div><div class="k"><i style="background:'+AMB+'"></i>'+(tout>0?'Seguro e outros':'Seguros')+'</div><div class="v">'+valS(td)+'</div><div class="p">'+pc(td)+'</div></div><div><div class="k"><i style="background:'+(tl<0?VERM:VERDE)+'"></i>Lucro</div><div class="v">'+valS(tl)+'</div><div class="p">'+pc(tl)+'</div></div></div></section>';
  if(!RX.cf)RX.cf='todos';
  h+='<div class="rxSeg" style="margin-bottom:12px">'+[['neg','Prejuízo '+nR],['pos','Lucro '+nG],['todos','Todos '+ls.length]].map(function(o){return '<button class="'+(RX.cf===o[0]?'on':'')+'" onclick="rxCF(\''+o[0]+'\')">'+o[1]+'</button>'}).join('')+'</div>';
  ls.sort(function(a,b){return a.lucro-b.lucro});
@@ -3266,7 +3306,7 @@ viewCarros=function(){
  vis.forEach(function(x,k){var c=x.c,neg=x.lucro<0;
   h+='<div class="rxCT" style="animation-delay:'+(Math.min(k,12)*.025)+'s" onclick="pcDet(\''+x.k+'\')">'+pl(c.placa||x.k)+'<div class="r">'+anelCarro(x)+'<div><div class="n">'+esc(c.nome||c.modeloCRLV||'')+'</div><div class="v '+(neg?'bad':'ok')+'">'+sgn(x.lucro)+'</div></div></div>'+(neg?'<div class="w">'+esc(_pcMotivo(x,D))+'</div>':'')+'</div>'});
  h+='</div><div style="height:12px"></div>';
- h+=_r2Det('pcNota','Como chegamos nesse número')+_r2Eq('Os motoristas pagaram','<span class="g">'+fmt(tr)+'</span>'+(tr>0?' <small class="pcPct">100%</small>':''))+_r2Eq('Nossa manutenção','<span class="r">− '+fmt(tm)+'</span>'+_pcP(tm,tr))+_r2Eq('Seguros','<span class="r">− '+fmt(td)+'</span>'+_pcP(td,tr))+_r2Eq('Lucro','<span class="'+_r2Cls(tl)+'">'+fmt(tl)+'</span>'+_pcP(tl,tr),'tot')+'<div class="rxEx" style="margin-top:12px">O anel é o lucro sobre o que o motorista pagou. Entrou = o que o motorista da placa pagou no Semanal. Gastou = a nossa parte das manutenções do Gestão (meio a meio conta a metade; 100% do motorista não conta) + o seguro da placa no app Despesas (categoria Seguros, só o que já venceu no período).'+(tmt>tm?' A manutenção inteira foi '+fmt(tmt)+'; os motoristas pagaram '+fmt(tmt-tm)+'.':'')+(D.despIni&&D.despIni>D.desde?' Seguros só a partir de '+String(MESES[D.despIni.getMonth()]).toLowerCase()+'/'+D.despIni.getFullYear()+'.':'')+' Carros pessoais e a frota do Hudson não entram.</div></div></details>';
+ h+=_r2Det('pcNota','Como chegamos nesse número')+_r2Eq('Os motoristas pagaram','<span class="g">'+fmt(tr)+'</span>'+(tr>0?' <small class="pcPct">100%</small>':''))+_r2Eq('Manutenção que vocês pagaram','<span class="r">− '+fmt(tm)+'</span>'+_pcP(tm,tr))+_r2Eq('Seguros','<span class="r">− '+fmt(td-tout)+'</span>'+_pcP(td-tout,tr))+(tout>0?_r2Eq('Caução devolvida, multa e imposto','<span class="r">− '+fmt(tout)+'</span>'+_pcP(tout,tr)):'')+_r2Eq('Lucro','<span class="'+_r2Cls(tl)+'">'+fmt(tl)+'</span>'+_pcP(tl,tr),'tot')+'<div class="rxEx" style="margin-top:12px">O anel é o lucro sobre o que o motorista pagou. Entrou = o que o motorista da placa pagou no Semanal. Gastou = o que vocês pagaram de oficina e peça + o seguro da placa no app Despesas (categoria Seguros, só o que já venceu no período).</div><div class="rxEx" style="margin-top:10px">Quando o carro vai na oficina de vocês, conta o valor inteiro; a parte que o motorista devolve já está no que ele pagou. Quando ele paga na oficina dele e desconta do semanal, não conta de novo'+(tme>0?' ('+fmt(tme)+' neste período)':'')+'.'+' Multa e caução que o motorista pagou contam como lucro; quando vocês pagam a multa ou devolvem a caução, sai do carro naquele mês.'+(D.despIni&&D.despIni>D.desde?' Seguros só a partir de '+String(MESES[D.despIni.getMonth()]).toLowerCase()+'/'+D.despIni.getFullYear()+'.':'')+' Carros pessoais e a frota do Hudson não entram.</div></div></details>';
  return h;
 };
 window.rxCarTab=function(k,t){RX.ct=t;pcDet(k)};
@@ -3274,23 +3314,24 @@ pcDet=function(k){
  var D=pcAnalise(),x=D.ls.filter(function(y){return y.k===k})[0];if(!x)return;var c=x.c,neg=x.lucro<0;
  var _hoje0=new Date();_hoje0=new Date(_hoje0.getFullYear(),_hoje0.getMonth(),_hoje0.getDate());
  var h='<div class="rxSheetTop">'+pl(c.placa||x.k)+'<span class="nm">'+esc(c.nome||'')+'</span></div>';
- h+='<div class="rxSub" style="margin:6px 0 14px">'+esc(perNome(D))+' · '+fmtDia(D.desde)+' a '+(D.ate>=_hoje0?'hoje':fmtDia(D.ate))+' · '+D.sem+' semana'+(D.sem>1?'s':'')+'</div>';
+ h+='<div class="rxSub" style="margin:6px 0 14px">'+esc(perNome(D))+' · '+fmtDia(D.desde)+' a '+(D.ate>=_hoje0?'hoje':fmtDia(D.ate))+' · '+x.semT+' semana'+(x.semT>1?'s':'')+(x.cp&&x.semT<D.sem?' desde a compra':'')+'</div>';
  h+='<div class="rxTop">'+anelCarro(x,92).replace('<b>','<b style="font-size:17px">')+'<div class="g"><div class="rxL"><span>'+(neg?'Prejuízo':'Lucro')+'</span></div>'+bigM(x.lucro).replace('class="rxBig','class="rxBig" style="font-size:36px" data-x="')+'</div></div>';
  var gasto=x.man+x.desp;
- h+='<div class="rx3"><div><div class="k"><i style="background:#F2F3F4"></i>Pagou</div><div class="v">'+valS(x.rec)+'</div><div class="p">motorista</div></div><div><div class="k"><i style="background:'+VERM+'"></i>Manutenção</div><div class="v">'+valS(x.man)+'</div><div class="p">nossa parte</div></div><div><div class="k"><i style="background:'+AMB+'"></i>Seguro</div><div class="v">'+valS(x.desp)+'</div><div class="p">da placa</div></div></div>';
+ h+='<div class="rx3"><div><div class="k"><i style="background:#F2F3F4"></i>Pagou</div><div class="v">'+valS(x.rec)+'</div><div class="p">motorista</div></div><div><div class="k"><i style="background:'+VERM+'"></i>Manutenção</div><div class="v">'+valS(x.man)+'</div><div class="p">vocês pagaram</div></div><div><div class="k"><i style="background:'+AMB+'"></i>Seguro</div><div class="v">'+valS(x.desp)+'</div><div class="p">'+(x.out>0?'e outros':'da placa')+'</div></div></div>';
  h+='<div class="rxSub" style="margin-top:8px">Gastou <b>'+fmt(gasto)+'</b> no total (manutenção + seguro).</div>';
- var chs=[];if(x.diasOf)chs.push(chip(x.diasOf+' dias na oficina','warn'));if(x.semSem&&!(x.emp||[]).some(function(e){return e.para!==undefined&&!e.tipo}))chs.push(chip(x.semSem+' semana'+(x.semSem>1?'s':'')+' sem pagar','bad'));
+ var chs=[],_cp=x.cp;if(_cp){chs.push(chip('comprado em '+_cp.d+' por '+fmt(_cp.v),'mut'));if(PC.per==='tudo'&&x.lucro>0)chs.push(chip('já voltou '+fmtPct(x.lucro/_cp.v*100)+' do que custou'))}if(x.diasOf)chs.push(chip(x.diasOf+' dias na oficina','warn'));if(x.semSem&&!(x.emp||[]).some(function(e){return e.para!==undefined&&!e.tipo}))chs.push(chip(x.semSem+' semana'+(x.semSem>1?'s':'')+' sem pagar','bad'));
  var fipe=Math.round((c.valorRef||0)*100);if(fipe>0)chs.push(chip('FIPE '+fmt(fipe),'mut'));
- if(fipe>0&&D.sem>=4){var anual=Math.round(x.lucro/D.sem*52);chs.push(chip((anual>=0?'+':'−')+fmt(Math.abs(anual))+' por ano'+(anual>=0?' · '+fmtPct(anual/fipe*100)+' da FIPE':''),anual<0?'bad':''))}
+ if(fipe>0&&x.semT>=(x.cp?12:4)){var anual=Math.round(x.lucro/x.semT*52);chs.push(chip((anual>=0?'+':'−')+fmt(Math.abs(anual))+' por ano'+(anual>=0?' · '+fmtPct(anual/fipe*100)+' da FIPE':''),anual<0?'bad':''))}
  if(chs.length)h+='<div class="rxChips" style="margin-top:14px">'+chs.join('')+'</div>';
- var ws=semanasDoPeriodo(D);
- if(ws.length&&ws.length===D.sem)h+='<div class="rxCard" style="margin:14px 0 0"><div class="rxL"><b>Semanas pagas</b><span><b>'+x.nSem+'</b> de '+D.sem+'</span></div><div class="rxWk">'+ws.map(function(w){return '<i class="'+(x.sem[w.k]?'ok':'')+(w.ab?' ab':'')+'"></i>'}).join('')+'</div><div class="rxTip" style="text-align:left;margin-top:6px">mais antiga → mais nova'+(ws.some(function(w){return w.ab})?' · tracejada = semana aberta':'')+'</div></div>';
+ var ws=semanasDoPeriodo(D),_wt=ws.length===D.sem;if(x.cp&&x.semT<ws.length)ws=ws.slice(ws.length-x.semT);
+ if(ws.length&&_wt)h+='<div class="rxCard" style="margin:14px 0 0"><div class="rxL"><b>Semanas pagas</b><span><b>'+x.nSem+'</b> de '+x.semT+'</span></div><div class="rxWk">'+ws.map(function(w){return '<i class="'+(x.sem[w.k]?'ok':'')+(w.ab?' ab':'')+'"></i>'}).join('')+'</div><div class="rxTip" style="text-align:left;margin-top:6px">mais antiga → mais nova'+(ws.some(function(w){return w.ab})?' · tracejada = semana aberta':'')+'</div></div>';
  /* só o que não dá para ver nos números: empréstimo e caução */
  var ex=[];
  (x.emp||[]).filter(function(e){return e.para!==undefined&&!e.tipo}).forEach(function(e){ex.push('Emprestado para <b>'+esc(e.para)+'</b> de '+fmtDia(e.desde)+(e.ativo?' até hoje':' a '+fmtDia(e.ate))+' (<b>'+e.dias+' dia'+(e.dias>1?'s':'')+'</b> no período)'+(e.de?(e.ofi==='lant'?': o carro dele ('+esc(e.dePl)+') está em lanternagem/pintura, então ele continua pagando o carro dele e este não ganha diária.':': o carro dele ('+esc(e.dePl)+') está na oficina mecânica, então o que ele paga é deste carro — <b>'+e.dias+' × '+fmt(e.diaria)+' = '+fmt(e.val)+'</b> (semanal dele ÷ 7).'):' — sem carro dele na frota, fica o que ele pagou no Semanal.')+(e.mov.length?' O que ele pagou no Semanal nesse tempo ('+fmt(e.mov.reduce(function(s,r){return s+r.v},0))+') é do contrato do carro dele e foi para lá.':''))});
  if(x.cau>0)ex.push('Caução recebida <b>'+fmt(x.cau)+'</b> não entra no lucro: é devolvida ao motorista no fim do contrato.');
  (x.emp||[]).filter(function(e){return e.tipo==='saiu'}).forEach(function(e){ex.push(esc(e.para)+' usou o <b>'+esc(e.k)+'</b> emprestado '+e.dias+' dia'+(e.dias>1?'s':'')+' enquanto este carro estava parado: <b>'+fmt(e.val)+'</b> da semanal dele foram para o carro emprestado.')});
- if(x.nMan&&(x.manTot||0)>x.man)ex.push('Manutenção inteira: '+fmt(x.manTot)+'; a nossa parte foi '+fmt(x.man)+'.');
+ if(x.out>0)ex.push(x.contas.filter(function(q){return q.og}).map(function(q){return _r2Cap(q.og)+' em '+fmtDia(q.d)+': <b>'+fmt(q.v)+'</b>'}).join(' · ')+'.');
+ if(x.manEle>0)ex.push('Mais <b>'+fmt(x.manEle)+'</b> foram feitos na oficina do motorista: ele pagou lá e descontou a parte de vocês do semanal, então não conta de novo.');
  if(ex.length)h+='<div class="rxEx" style="margin-top:14px">'+ex.map(function(t){return '<p>'+t+'</p>'}).join('')+'</div>';
  /* abas: pagamentos | manutenções */
  var _rr=(x.recs||[]).slice().sort(function(a,b){return (b.fim||0)-(a.fim||0)}),_eL=(x.emp||[]).filter(function(e){return !e.tipo&&e.val>0}),_eX=(x.emp||[]).filter(function(e){return e.tipo==='saiu'});
@@ -3302,8 +3343,8 @@ pcDet=function(k){
    _rr.forEach(function(r){var per=r.chave==='aberta'?'semana aberta':(r.ini?fmtDia(r.ini)+' a ':'')+fmtDia(r.fim);
     h+='<div class="rxRow"><div class="g"><div class="t">'+esc(per)+' · '+esc(_r2Cap(String(r.nome||'motorista').toLowerCase()))+'</div><div class="s">'+(r.movDe?'pago com a placa '+esc(r.movDe)+' (emprestado) · ':'')+r.its.map(function(i){return esc(i.t||'sem descrição')+' '+fmt(i.v)+(i.cau?' (caução, não entra)':'')}).join(' · ')+'</div></div><div class="v ok">'+fmt(r.v)+'</div></div>'});
   }else{
-   x.manut.slice().sort(function(a,b){return b.d-a.d}).forEach(function(m){var q=m.dv===50?'meio a meio · total '+fmt(m.vt):m.dv===100?'100% do motorista · total '+fmt(m.vt):'100% nossa';
-    h+='<div class="rxRow"><div class="g"><div class="t">'+(esc(String(m.t||'').slice(0,90))||'Manutenção')+'</div><div class="s">'+fmtDia(m.d)+'/'+m.d.getFullYear()+(m.ini&&m.fim&&m.fim>m.ini?' · '+(Math.round((m.fim-m.ini)/86400000)+1)+' dias':'')+' · '+q+(m.outro?' · só o que é deste período':'')+'</div></div><div class="v bad">'+fmt(m.v)+'</div></div>'});
+   x.manut.slice().sort(function(a,b){return b.d-a.d}).forEach(function(m){var ele=m.vE>=m.vt,q=ele?'na oficina do motorista · já descontado do semanal':m.dv===50?'meio a meio · ele devolve '+fmt(Math.round(m.vt/2)):m.dv===100?'por conta do motorista · ele devolve tudo':'100% nossa';
+    h+='<div class="rxRow"><div class="g"><div class="t">'+(esc(String(m.t||'').slice(0,90))||'Manutenção')+'</div><div class="s">'+fmtDia(m.d)+'/'+m.d.getFullYear()+(m.ini&&m.fim&&m.fim>m.ini?' · '+(Math.round((m.fim-m.ini)/86400000)+1)+' dias':'')+' · '+q+(m.outro?' · só o que é deste período':'')+'</div></div><div class="v '+(ele?'':'bad')+'"'+(ele?' style="opacity:.45"':'')+'>'+fmt(ele?m.vt:m.v)+'</div></div>'});
   }
   h+='</div>';
   (x.emp||[]).filter(function(e){return !e.tipo&&e.mov.length}).forEach(function(e){if(tab==='pag')h+='<div class="rxNote">'+fmt(e.mov.reduce(function(s,r){return s+r.v},0))+' que '+esc(e.para)+' pagou no Semanal com esta placa foram para o carro dele ('+esc(e.dePl)+'): caução e semana são do contrato dele.</div>'});
