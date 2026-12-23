@@ -570,7 +570,7 @@ html.gsplOn.gsplFull,html.gsplOn.gsplFull body,html.gsplOn.gsplFull body.locked{
 
 <script>
 /* ============ APP RESULTADO — consolida Semanal + Despesas + Gestão ============ */
-var APP_VER=90; var APP_DATE='23/12/2026';
+var APP_VER=91; var APP_DATE='23/12/2026';
 var KEY='guimas_consolidado_v1';
 var TAB='saldo', askCb=null, BM_ID=null;
 /* estado PRÓPRIO (único que este app escreve) */
@@ -1354,8 +1354,9 @@ function mesDeData(d){ /* 'dd/mm/aaaa' -> 'AGOSTO/2026' */
  return MESES[mm-1]+'/'+yy;
 }
 /* v90 (Hudson 23/12): o mês fecha com o que entrou e saiu de verdade, com a compra de carro junto (fica negativo se for o caso);
-   ao lado aparece quanto sobraria sem a compra, porque o dinheiro virou carro. Reconhece pelo nome no Despesas: começa com "Compra" ou "Quitação" e tem as letras da placa. */
-function _invCarro(i){if(!i||i.del||!((Number(i.v)||0)>=100000))return 0;if(!/^(compra|quitacao)\b/.test(_pcTx(i.desc)))return 0;var ch=[];Object.keys((GEST&&GEST.carros)||{}).forEach(function(k){var c=GEST.carros[k];if(c)ch.push(norPlaca(c.placa||k))});var x=norPlaca(i.desc);
+   ao lado aparece quanto sobraria sem a compra, porque o dinheiro virou carro. Reconhece pelo nome no Despesas: começa com "Compra" e tem as letras da placa ou a palavra carro.
+   v91 (Hudson 23/12): quitação NÃO é compra, é despesa normal do mês. */
+function _invCarro(i){if(!i||i.del||!((Number(i.v)||0)>=100000))return 0;var tx=_pcTx(i.desc);if(!/^compra\b/.test(tx)||/quitac/.test(tx))return 0;if(/\bcarros?\b/.test(tx))return Number(i.v)||0;var ch=[];Object.keys((GEST&&GEST.carros)||{}).forEach(function(k){var c=GEST.carros[k];if(c)ch.push(norPlaca(c.placa||k))});var x=norPlaca(i.desc);
  var ok=ch.some(function(k){return x.indexOf(k)>=0})||(String(i.desc||'').match(/\b[A-Z]{3}\b/g)||[]).some(function(w){return ch.some(function(k){return k.slice(0,3)===w})});return ok?Number(i.v)||0:0}
 function _invSoma(l,soPago){var t=0;toArr(l).forEach(function(i){if(!soPago||(i&&i.s==='paid'))t+=_invCarro(i)});return t}
 function _invMesAtual(soPago){var h=despMesRefFechado();return h?_invSoma(h.items,true):_invSoma(despItens(),soPago)}
